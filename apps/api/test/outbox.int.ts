@@ -269,6 +269,70 @@ describe('transactional outbox, relay and idempotent consumers (ARC-BE-04)', () 
     expect(await delivery(id)).toMatchObject({ state: 'SUCCEEDED' });
   });
 
+  it('an event version this worker does not know is held, not dispatched, and an upgraded worker delivers it', async () => {
+    const v2: EventDefinition = { ...SYNTHETIC, version: 2 };
+    const recorderV2: ConsumerDefinition = { ...recorder, name: 'test.synthetic-recorder-v2', eventVersion: 2 };
+    const upgraded = new EventRegistry([SYNTHETIC, OTHER, v2], [recorder, recorderV2]);
+    const id = await apiDb.transaction((tx) => appendEvent(tx, upgraded, { ...newEvent(60), event_version: 2 })); // a newer API
+    const known = await append(61);
+    await relay(queue, 'relay-old').runOnce();
+    const undispatched = (e: string) => count(`select count(*)::int as n from platform.event_outbox where event_id = '${e}' and dispatched_at is null and relay_owner is null`);
+    expect(await undispatched(id)).toBe(1);
+    expect(await undispatched(known)).toBe(0); // the unknown event does not hold up a known one
+    expect(await delivery(id)).toBeUndefined();
+    await relay(queue, 'relay-new', upgraded).runOnce();
+    expect(await delivery(id)).toMatchObject({ state: 'QUEUED' });
+    expect(await queue.getJob(jobIdFor(recorderV2.name, id))).toBeDefined();
+  });
+
+  it('a commit whose acknowledgement is lost on the final attempt leaves no dead letter', async () => {
+    const id = await append(62);
+    await relay().runOnce();
+    const job = await jobFor(id, 2);
+    let armed = true;
+    const lossy = new Proxy(workerDb, {
+      get: (target, key) =>
+        key === 'transaction'
+          ? async (fn: Parameters<Db['transaction']>[0]) => {
+              const result = await target.transaction(fn); // really committed
+              if (armed) {
+                armed = false;
+                throw new Error('Connection terminated unexpectedly');
+              }
+              return result;
+            }
+          : (Reflect.get(target, key) as unknown),
+    });
+    await expect(new EventConsumerRunner(lossy, registry, log).process(job)).rejects.toThrow('Error');
+    expect(await effects(id)).toBe(1);
+    expect(await delivery(id)).toMatchObject({ state: 'SUCCEEDED' });
+    expect(await deadLetters(`logical_job_id = '${jid(id)}'`)).toBe(0);
+  });
+
+  it('a job failed as stalled while its handler still runs leaves no dead letter once the handler commits', async () => {
+    let finish = (): void => undefined;
+    const gate = new Promise<void>((r) => (finish = r));
+    let started = (): void => undefined;
+    const running = new Promise<void>((r) => (started = r));
+    const slow: ConsumerDefinition = { ...recorder, name: 'test.slow', async handle() { started(); await gate; return 'SUCCEEDED'; } };
+    const slowRegistry = new EventRegistry([SYNTHETIC], [slow]);
+    const id = await append(63);
+    await relay(queue, 'relay-slow', slowRegistry).runOnce();
+    const queued = await queue.getJob(jobIdFor(slow.name, id));
+    const job: JobLike = { id: queued?.id, data: queued?.data, attemptsMade: 2, opts: { attempts: 3 } };
+    const r = new EventConsumerRunner(workerDb, slowRegistry, log);
+    const original = r.process(job);
+    await running;
+    const fallback = r.recordFinalFailure(job);
+    // Deterministic: wait until PostgreSQL itself reports the fallback blocked on the delivery row.
+    for (let i = 0; i < 100 && (await count(`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)) === 0; i++) await new Promise((x) => setTimeout(x, 50));
+    finish();
+    expect(await original).toBe('SUCCEEDED');
+    await fallback;
+    expect(await delivery(id)).toMatchObject({ state: 'SUCCEEDED' });
+    expect(await deadLetters(`logical_job_id = '${jobIdFor(slow.name, id)}'`)).toBe(0);
+  });
+
   it('the consumer transaction carries the SYSTEM context', async () => {
     let seen: string | undefined;
     const probe: ConsumerDefinition = {

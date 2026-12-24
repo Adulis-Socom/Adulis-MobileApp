@@ -55,6 +55,8 @@ each arrives with its own work order. A missing contract is a GAP, never a licen
 - Consumers write their effect in the transaction that inserts the processed-event marker. BullMQ jobId
   dedup is an optimisation, never the correctness boundary.
 - Jobs carry `source_event_id`, never the event payload: Valkey holds no domain data.
+- The relay claims only events its own registry knows. An unknown type or version stays undispatched and raises the
+  outbox-age warning until a worker that registers it runs, so deploy the worker before the API (EVT-01 S30, S33).
 
 ## Commands
 
