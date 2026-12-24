@@ -17,7 +17,7 @@ it('a readiness probe on a hung database gives its connection back', async () =>
   try {
     const reply = { status: () => reply } as unknown as FastifyReply;
     expect(await new HealthController(pool).healthz(reply)).toEqual({ status: 'unavailable' });
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    for (let i = 0; i < 40 && pool.totalCount > 0; i++) await new Promise((resolve) => setTimeout(resolve, 50));
     expect(pool.totalCount).toBe(0);
   } finally {
     server.close();

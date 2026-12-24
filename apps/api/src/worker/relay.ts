@@ -71,8 +71,9 @@ export interface RelayOptions {
  *
  * An event this process does not know (a newer API beside an older worker) is never claimed: dispatch is final, so
  * dispatching it with no deliveries would lose it. It stays undispatched, raises the outbox-age warning
- * (health.ts), and is delivered by the first worker that registers it (EVT-01 S20, S33). A KNOWN event with no
- * consumer is still dispatched.
+ * (health.ts), and waits for a worker that registers it (EVT-01 S20, S33). This does not make mixed workers safe: an
+ * older one still refuses the queued job, so every worker is replaced before the API emits it (S30). A KNOWN event
+ * with no consumer is still dispatched.
  */
 export class OutboxRelay {
   constructor(

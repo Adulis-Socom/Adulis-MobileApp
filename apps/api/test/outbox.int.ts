@@ -325,10 +325,15 @@ describe('transactional outbox, relay and idempotent consumers (ARC-BE-04)', () 
     await running;
     const fallback = r.recordFinalFailure(job);
     // Deterministic: wait until PostgreSQL itself reports the fallback blocked on the delivery row.
-    for (let i = 0; i < 100 && (await count(`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)) === 0; i++) await new Promise((x) => setTimeout(x, 50));
+    let blocked = 0;
+    for (let i = 0; i < 100 && blocked === 0; i++) {
+      await new Promise((x) => setTimeout(x, 50));
+      blocked = await count(`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`);
+    }
     finish();
     expect(await original).toBe('SUCCEEDED');
     await fallback;
+    expect(blocked).toBeGreaterThan(0); // otherwise the race was never exercised
     expect(await delivery(id)).toMatchObject({ state: 'SUCCEEDED' });
     expect(await deadLetters(`logical_job_id = '${jobIdFor(slow.name, id)}'`)).toBe(0);
   });

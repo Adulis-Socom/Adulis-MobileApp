@@ -56,7 +56,8 @@ each arrives with its own work order. A missing contract is a GAP, never a licen
   dedup is an optimisation, never the correctness boundary.
 - Jobs carry `source_event_id`, never the event payload: Valkey holds no domain data.
 - The relay claims only events its own registry knows. An unknown type or version stays undispatched and raises the
-  outbox-age warning until a worker that registers it runs, so deploy the worker before the API (EVT-01 S30, S33).
+  outbox-age warning until a worker that registers it runs. An older worker still running refuses the new job, so
+  the API emits a new type or version only after every worker has been replaced (EVT-01 S30, S33).
 
 ## Commands
 
