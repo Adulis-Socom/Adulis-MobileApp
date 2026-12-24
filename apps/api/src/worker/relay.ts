@@ -68,6 +68,12 @@ export interface RelayOptions {
  *  7.   duplicate physical execution is safe because consumers commit a processed-event marker.
  * An event is marked dispatched only when every delivery is past enqueue. Valkey being down leaves events
  * undispatched and durable; nothing is lost and nothing is dual-written.
+ *
+ * An event this process does not know (a newer API beside an older worker) is never claimed: dispatch is final, so
+ * dispatching it with no deliveries would lose it. It stays undispatched, raises the outbox-age warning
+ * (health.ts), and waits for a worker that registers it (EVT-01 S20, S33). This does not make mixed workers safe: an
+ * older one still refuses the queued job, so every worker is replaced before the API emits it (S30). A KNOWN event
+ * with no consumer is still dispatched.
  */
 export class OutboxRelay {
   constructor(
@@ -98,6 +104,7 @@ export class OutboxRelay {
         .where(
           sql`${eventOutbox.eventId} in (select event_id from platform.event_outbox
                 where dispatched_at is null and (lease_expires_at is null or lease_expires_at < now())
+                  and event_type || '@' || event_version = any(${sql.param(this.registry.eventKeys())}::text[])
                 order by recorded_at limit ${this.opts.batchSize} for update skip locked)`,
         )
         .returning();

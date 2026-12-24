@@ -48,6 +48,11 @@ export class EventRegistry {
     return this.events.get(key(type, version));
   }
 
+  /** Every registered `type@version`: the only events this process's relay may dispatch. */
+  eventKeys(): string[] {
+    return [...this.events.keys()];
+  }
+
   consumer(name: string): ConsumerDefinition | undefined {
     return this.consumers.get(name);
   }

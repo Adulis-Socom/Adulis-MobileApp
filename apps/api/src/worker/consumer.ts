@@ -195,6 +195,13 @@ export class EventConsumerRunner {
     };
     try {
       await withRequestContext(this.db, SYSTEM_CONTEXT, async (tx) => {
+        const pk = target && and(eq(eventDelivery.eventId, target.eventId), eq(eventDelivery.consumer, target.consumer));
+        if (pk) {
+          // Lock and re-read, as the reconciler does: the effect may have committed although this worker never saw the
+          // acknowledgement, or while the job was being failed as stalled. Its marker and terminal state commit together.
+          const [current] = await tx.select({ state: eventDelivery.state }).from(eventDelivery).where(pk).for('update');
+          if (!current || current.state === 'SUCCEEDED' || current.state === 'SKIPPED') return;
+        }
         const insert = tx.insert(asyncDeadLetter).values(row);
         const written =
           onConflict === 'keep'
@@ -205,12 +212,12 @@ export class EventConsumerRunner {
                   set: { failureClass, failureFingerprint: fingerprint, sanitizedSummary: row.sanitizedSummary, attemptCount: row.attemptCount, effectMayHaveHappened: row.effectMayHaveHappened, updatedAt: sql`now()` },
                 })
                 .returning({ id: asyncDeadLetter.deadLetterId });
-        if (written.length > 0 && target !== null) {
+        if (written.length > 0 && pk) {
           // Only an unfinished delivery becomes DEAD_LETTERED: a terminal one is never reopened or relabelled.
           await tx
             .update(eventDelivery)
             .set({ state: 'DEAD_LETTERED', updatedAt: sql`now()` })
-            .where(and(eq(eventDelivery.eventId, target.eventId), eq(eventDelivery.consumer, target.consumer), inArray(eventDelivery.state, [...UNFINISHED_STATES])));
+            .where(and(pk, inArray(eventDelivery.state, [...UNFINISHED_STATES])));
         }
       });
     } catch (writeErr) {
